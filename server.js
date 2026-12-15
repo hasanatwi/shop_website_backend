@@ -22,20 +22,8 @@ const frontendOrigin = process.env.FRONTEND_URL.replace(/\/$/, "");
 
 const upload = multer({ storage: multer.memoryStorage() });
 
-app.use(
-  cors({
-    origin: function (origin, callback) {
-      if (!origin) return callback(null, true);
+app.use(cors({ origin: "http://localhost:5173", credentials: true }));
 
-      if (origin === frontendOrigin) {
-        return callback(null, true);
-      }
-
-      return callback(new Error("Not allowed by CORS"));
-    },
-    credentials: true,
-  })
-);
 app.use(
   session({
     secret: process.env.SESSION_SECRET,
