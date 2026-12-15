@@ -22,10 +22,10 @@ const frontendOrigin = process.env.FRONTEND_URL.replace(/\/$/, "");
 
 const upload = multer({ storage: multer.memoryStorage() });
 
-app.use(cors({ origin: "http://localhost:5173", credentials: true }));
+app.use(cors({ origin: "https://shoptemplatewebsite.netlify.app", credentials: true }));
 
 app.use(
-  session({ 
+  session({
     secret: process.env.SESSION_SECRET,
     resave: false,
     saveUninitialized: true,
