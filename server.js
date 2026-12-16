@@ -65,7 +65,7 @@ passport.serializeUser((user, cb)=>cb(null, user));
 passport.deserializeUser((user, cb)=>cb(null,user));
 
 app.post("/login",(req,res,next)=>{
-  console.log("The app.post(login) was entered ");
+  console.log("The app.post(login) was  entered ");
   passport.authenticate("local",(err, user)=>{
     if(err){
       console.log("An error has occured: "+err);
