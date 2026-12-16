@@ -22,7 +22,7 @@ const frontendOrigin = process.env.FRONTEND_URL.replace(/\/$/, "");
 
 const upload = multer({ storage: multer.memoryStorage() });
 
-app.use(cors({ origin: "shoptemplatewebsite.netlify.app", credentials: true }));
+app.use(cors({ origin: "https://shop-website-backend-irx9.onrender.com/getPages", credentials: true }));
 
 app.use(
   session({
