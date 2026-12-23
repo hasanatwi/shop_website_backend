@@ -2,10 +2,10 @@
   "name": "coffee-shop-backend",
   "version": "1.0.0",
   "type": "module",
-  "main": "transitions.js",
+  "main": "server.js",
   "scripts": {
-    "start": "node transitions.js",
-    "dev": "nodemon transitions.js"
+    "start": "node server.js",
+    "dev": "nodemon server.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.86.0",

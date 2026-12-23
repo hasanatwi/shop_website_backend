@@ -24,11 +24,22 @@ const upload = multer({ storage: multer.memoryStorage() });
 
 app.use(cors({ origin: "https://shoptemplatewebsite.netlify.app", credentials: true }));
 
+// The frontend (netlify) and the backend (onrender) are on different sites, so in production
+// the browser only keeps the session cookie if it is SameSite=None and Secure.
+const isProduction = process.env.NODE_ENV === "production";
+const sessionCookieOptions = {
+  httpOnly: true,
+  secure: isProduction,
+  sameSite: isProduction ? "none" : "lax",
+};
+if (isProduction) app.set("trust proxy", 1); // HTTPS ends at the host's proxy
+
 app.use(
   session({
     secret: process.env.SESSION_SECRET,
     resave: false,
     saveUninitialized: true,
+    cookie: sessionCookieOptions,
   })
 );
 app.use(express.json());
@@ -61,7 +72,10 @@ passport.use(//tells passport: I am defining a new login method
     )
 );
 
-passport.serializeUser((user, cb)=>cb(null, user));
+// The password hash must never be sent to the browser or stored in the session
+const withoutPassword = ({ password, ...safeUser }) => safeUser;
+
+passport.serializeUser((user, cb)=>cb(null, withoutPassword(user)));
 passport.deserializeUser((user, cb)=>cb(null,user));
 
 app.post("/login",(req,res,next)=>{
@@ -78,7 +92,7 @@ app.post("/login",(req,res,next)=>{
     req.login(user, (err)=>{
         if(err)
           return res.status(500).json({message: "Login failed"});
-        res.status(200).json({message: "Login successful", user});
+        res.status(200).json({message: "Login successful", user: withoutPassword(user)});
     });
   })(req,res,next);
 });
@@ -286,21 +300,23 @@ app.post("/addItemImage", upload.single("image"), async (req, res) => {
     const file = req.file;
     const { itemComponentID } = req.body;
 
+    if (!file) {
+      return res.status(400).json({ message: "No image file provided" });
+    }
+
     console.log("File info:", {
       size: file.buffer?.length,
       mimetype: file.mimetype,
       originalname: file.originalname,
     });
 
-    if (!file) {
-      return res.status(400).json({ message: "No image file provided" });
-    }
-
     if (!itemComponentID) {
       return res.status(400).json({ message: "No itemComponentID provided" });
     }
 
-    const filePath = `${Date.now()}_${file.originalname}`;
+    // Supabase Storage rejects names that contain characters like accents or brackets
+    const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const filePath = `${Date.now()}_${safeName}`;
 
     const { error: uploadError } = await supabase.storage
       .from("backgrounds")
@@ -462,7 +478,7 @@ app.post("/storeComponent",async(req,res)=>{
     console.log("The latestComponentID was updated successfully");
   }
 
-  const {data: newComponent, error}=await supabase.from("component").insert([{specs:specs, page_id:page_id, buttonFunctionality: buttonFunctionality, pageToNavigateTo: pageToNavigateTo, div_id: div_id}]);
+  const {data: newComponent, error}=await supabase.from("component").insert([{specs:specs, page_id:page_id, buttonFunctionality: buttonFunctionality, pageToNavigateTo: pageToNavigateTo, div_id: div_id}]).select().single();
   if(error){
     console.log("Error inserting data to the database", error);
     return res.status(500).json({message: "Error inserting the new component to the database"});
@@ -694,8 +710,9 @@ app.get("/getLatestComponentID", async (req, res) => {
   }
   catch(err){
     console.log("there is an error", err);
+    res.status(500).json({message: "Server error"});
   }
-}); 
+});
 
 app.get("/getInnerComponents", async (req, res) => {
   console.log("The /getInnerComponents was entered");
@@ -727,12 +744,12 @@ app.get("/getGlobalZIndex",async(req,res)=>{
   console.log("*************************************************"); 
   console.log("The /getGlobalZIndex was entered");
   const {data: globalZIndex, error}= await supabase.from("variables").select("value").eq("variablename","globalZIndex").single();
-  console.log("*************************************************"); 
-  console.log("I am in the backend part the globalZIndex is: "+globalZIndex.value);//why is this printing [object Object]
   if(error){
-    console.log("An Error occured: "+error);
+    console.log("An Error occured: ",error);
     return res.status(500).json({message: "An error occured when retrieving the globalZIndex"});
   }
+  console.log("*************************************************");
+  console.log("I am in the backend part the globalZIndex is: "+globalZIndex.value);
   res.status(200).json({globalZIndex: globalZIndex.value, message: "The globalZIndex was retrieved from the database"});
 });
 
@@ -751,13 +768,13 @@ app.delete("/deleteComponent",async(req,res)=>{
 
 app.post("/addItemType", async(req,res)=>{
   const {itemType}=req.body;
-  const {data: existingItemType, error2}=await supabase.from("itemType").select("*").eq("itemTypeName",itemType);
-  if(existingItemType.length>0)
-    return res.status(400).json({message: "The item type already exists"});
+  const {data: existingItemType, error: error2}=await supabase.from("itemType").select("*").eq("itemTypeName",itemType);
   if(error2){
-    console.log("An error has occured while checking if the type already existed: "+error2);
+    console.log("An error has occured while checking if the type already existed: ",error2);
     return res.status(500).json({message: "An error has occured while checking if the type already existed"});
   }
+  if(existingItemType.length>0)
+    return res.status(400).json({message: "The item type already exists"});
   const {error}= await supabase.from("itemType").insert([{itemTypeName: itemType}]);
   if(error){
     console.log("An error has occured when adding the new type, "+error);
@@ -780,6 +797,7 @@ app.get("/getItemTypes", async(req,res)=>{
   }
   catch(err){
     console.log("An error has occured: ",err);
+    res.status(500).json({message: "Server error"});
   }
 });
 
@@ -802,6 +820,15 @@ app.post("/addProperty", async (req, res) => {
   const itemType_id= existing.itemType_id;
   console.log("the itemType_id is: "+itemType_id);
   const currentProperties = existing.properties || [];
+
+  // Properties are looked up and deleted by name, so two with the same name would clash
+  const propertyExists = currentProperties.some(
+    (prop) => String(prop.property).toLowerCase() === String(propertyName).toLowerCase()
+  );
+  if (propertyExists) {
+    return res.status(400).json({ message: "The property already exists" });
+  }
+
   const updatedProperties = [...currentProperties, newProperty];
 
   const { error: updateError } = await supabase
@@ -854,6 +881,7 @@ const {data: newPage, error}=await supabase.from("page").insert([{name: newPageN
     }
     catch(err){
       console.log("An error has occured, "+err);
+      res.status(500).json({message: "Server error"});
     }
 });
 
@@ -878,7 +906,7 @@ app.post("/updateImageURL", upload.single("imageFile"), async(req,res)=>{
     console.log("The image file was provided");
     const fileExt= req.file.originalname.split(".").pop();
     const fileName= `component-${Date.now()}.${fileExt}`;
-    const {error: uploadError}= supabase.storage.from("backgrounds").upload(fileName, req.file.buffer, {
+    const {error: uploadError}= await supabase.storage.from("backgrounds").upload(fileName, req.file.buffer, {
       contentType: req.file.mimetype,
       upsert: true,
     });
@@ -893,6 +921,7 @@ app.post("/updateImageURL", upload.single("imageFile"), async(req,res)=>{
     }
   catch(err){
     console.log("There is an error, ",err);
+    res.status(500).json({message: "Server error"});
   }
 });
 
@@ -957,7 +986,7 @@ app.get("/logout",(req,res,next)=>{
     req.logout((err)=>{//calls the passport's logout function in order to remove the user from the session
       if(err)
         return res.status(500).json({ message: "Logout failed" });
-      res.clearCookie("connect.sid");
+      res.clearCookie("connect.sid", sessionCookieOptions);
       res.status(200).json({message: "Logged out"});
 });
 });
@@ -1006,7 +1035,9 @@ app.post("/signUp", async(req,res)=>{
     console.log("The /signUp was entered");
     const {username: email, password, nameOfTheUser}=req.body;
     try{
-        const {data: users}=await supabase.from("users").select("*").eq("email", email);
+        const {data: users, error: usersError}=await supabase.from("users").select("*").eq("email", email);
+        if(usersError)
+          return res.status(500).json({message: "Error checking if the user already exists"});
         if(users.length>=1)
           return res.status(400).json({message: "User already exists"});
         const hashedPassword= await bcrypt.hash(password, saltRounds);
@@ -1016,11 +1047,12 @@ app.post("/signUp", async(req,res)=>{
         req.login(newUser, (err)=>{
           if(err)
             return res.status(500).json({message: "Error logging in"});
-          res.status(200).json({message: "Login successful", user: newUser});
+          res.status(200).json({message: "Login successful", user: withoutPassword(newUser)});
         });
     }
     catch(err){
       console.log("An error has occured: ",err);
+      res.status(500).json({message: "Server error"});
     }
 });
 
@@ -1057,7 +1089,7 @@ app.post("/updateBackground", async(req, res)=>{
   console.log("The new selected background color is: "+backgroundColor);
   const {error}=await supabase.from("page").update({backgroundIsImage:backgroundIsImage,backgroundColor:backgroundColor,backgroundImage: backgroundImage}).eq("page_id",page_id);
   if(error){
-    res.status(500).json({message: "Error updating the background in the database"});
+    return res.status(500).json({message: "Error updating the background in the database"});
   }
   res.status(200).json({message: "The background in the database was updated successfully"});
 });
@@ -1441,6 +1473,92 @@ return res.status(500).json({success: false, message: "Supabase error"});
     }
 });
 
+// All the prices of an item. "selected" holds the options a price applies to, {} is the default price
+app.get("/getPrices", async (req, res) => {
+  const { component_id } = req.query;
+  if (!component_id) {
+    return res.status(400).json({ message: "component_id is required" });
+  }
+  try {
+    const { data: item, error: itemError } = await supabase
+      .from("item")
+      .select("item_id")
+      .eq("component_id", component_id)
+      .single();
+    if (itemError) {
+      console.log("Error fetching the item:", itemError);
+      return res.status(500).json({ message: "Failed to fetch item" });
+    }
+
+    const { data: prices, error } = await supabase
+      .from("price")
+      .select("price_id, price_value, selected")
+      .eq("item_id", item.item_id);
+    if (error) {
+      console.log("Error fetching the prices:", error);
+      return res.status(500).json({ message: "Failed to fetch prices" });
+    }
+    return res.status(200).json({ prices, message: "The prices were retrieved successfully" });
+  } catch (err) {
+    console.log("Error in /getPrices:", err);
+    return res.status(500).json({ message: "Server error" });
+  }
+});
+
+// Sets the price of an item for the selected options (updates it if it already exists)
+app.post("/setPrice", async (req, res) => {
+  const { itemComponentID, selected, price } = req.body;
+  const priceValue = Number(price);
+  if (!itemComponentID || price === "" || price === null || !Number.isFinite(priceValue) || priceValue < 0) {
+    return res.status(400).json({ message: "itemComponentID and a valid price are required" });
+  }
+
+  // Properties without a chosen option are not part of the condition
+  const chosen = Object.fromEntries(
+    Object.entries(selected || {}).filter(([, option]) => option !== "" && option !== null && option !== undefined)
+  );
+  const toKey = (obj) =>
+    JSON.stringify(
+      Object.entries(obj || {})
+        .map(([prop, option]) => [prop.trim().toLowerCase(), String(option).trim().toLowerCase()])
+        .sort()
+    );
+
+  try {
+    const { data: item, error: itemError } = await supabase
+      .from("item")
+      .select("item_id")
+      .eq("component_id", itemComponentID)
+      .single();
+    if (itemError) {
+      console.log("Error fetching the item:", itemError);
+      return res.status(500).json({ message: "Failed to fetch item" });
+    }
+
+    const { data: prices, error: pricesError } = await supabase
+      .from("price")
+      .select("price_id, selected")
+      .eq("item_id", item.item_id);
+    if (pricesError) {
+      console.log("Error fetching the prices:", pricesError);
+      return res.status(500).json({ message: "Failed to fetch prices" });
+    }
+
+    const existing = prices.find((p) => toKey(p.selected) === toKey(chosen));
+    const { error } = existing
+      ? await supabase.from("price").update({ price_value: priceValue }).eq("price_id", existing.price_id)
+      : await supabase.from("price").insert([{ item_id: item.item_id, selected: chosen, price_value: priceValue }]);
+    if (error) {
+      console.log("Error saving the price:", error);
+      return res.status(500).json({ message: "Failed to save the price" });
+    }
+    return res.status(200).json({ message: "The price was saved successfully" });
+  } catch (err) {
+    console.log("Error in /setPrice:", err);
+    return res.status(500).json({ message: "Server error" });
+  }
+});
+
 app.get("/debug", (req, res) => {
   res.json({
     status: "Server running",
@@ -1458,5 +1576,5 @@ app.get("/debug", (req, res) => {
 });
 
 
-const PORT = 3000;
+const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
