@@ -203,7 +203,7 @@ app.post("/requestEmailConfirmation", async (req, res) => {
 
     res.status(200).json({ message: "Confirmation email sent", token });
   } catch (err) {
-    console.log("Error in /requestEmailConfirmation:", err);
+    console.log(" Error in /requestEmailConfirmation:", err);
     if (token) pendingConfirmations.delete(token); // so the user can try again right away
     res.status(500).json({ message: "Could not send the email" });
   }
